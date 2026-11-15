@@ -328,6 +328,100 @@ TEST(test_sensorPack_tiny_buffer)
     TEST_PASS();
 }
 
+
+/* ─── Low-power scheduling helpers ──────────────────────────────────────── */
+
+TEST(test_intervalMs_normal)
+{
+    uint16_t sec = 120;
+    ASSERT_TRUE(sensorIntervalMs(&sec) == 120000UL);
+    TEST_PASS();
+}
+
+TEST(test_intervalMs_null_defaults_5s)
+{
+    ASSERT_TRUE(sensorIntervalMs(NULL) == 5000UL);
+    TEST_PASS();
+}
+
+TEST(test_intervalMs_zero_clamps_1s)
+{
+    uint16_t sec = 0;
+    ASSERT_TRUE(sensorIntervalMs(&sec) == 1000UL);
+    TEST_PASS();
+}
+
+TEST(test_intervalMs_max_no_overflow)
+{
+    uint16_t sec = 65535;
+    ASSERT_TRUE(sensorIntervalMs(&sec) == 65535000UL);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_never_attempted)
+{
+    /* Never polled → due immediately (boot TX) */
+    ASSERT_TRUE(sensorMsUntilDue(5000, 0, 0, 120000) == 0);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_just_attempted)
+{
+    ASSERT_TRUE(sensorMsUntilDue(10000, 10000, 1, 120000) == 120000);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_partway)
+{
+    /* 300 ms awake after the poll (TX time) → sleep the remainder */
+    ASSERT_TRUE(sensorMsUntilDue(10300, 10000, 1, 120000) == 119700);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_exactly_due)
+{
+    ASSERT_TRUE(sensorMsUntilDue(130000, 10000, 1, 120000) == 0);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_overdue)
+{
+    /* Woke late (jitter) → due now, never a huge unsigned wrap */
+    ASSERT_TRUE(sensorMsUntilDue(131500, 10000, 1, 120000) == 0);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_millis_wraparound)
+{
+    /* Attempt 1 s before uint32 wrap, now 1 s after → 2 s elapsed */
+    uint32_t last = 0xFFFFFFFFUL - 999;   /* -1000 ms */
+    uint32_t now  = 1000;
+    ASSERT_TRUE(sensorMsUntilDue(now, last, 1, 120000) == 118000);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_wraparound_overdue)
+{
+    uint32_t last = 0xFFFFFFFFUL - 59999;  /* -60 s */
+    uint32_t now  = 61000;                 /* +61 s → 121 s elapsed */
+    ASSERT_TRUE(sensorMsUntilDue(now, last, 1, 120000) == 0);
+    TEST_PASS();
+}
+
+TEST(test_msUntilDue_min_across_rates)
+{
+    /* bme280 @120 s, batt @300 s, both last polled at t=0 (attempted).
+     * At t=100 s the scheduler should pick bme280's 20 s. */
+    uint32_t now = 100000;
+    uint32_t a = sensorMsUntilDue(now, 0, 1, 120000);
+    uint32_t b = sensorMsUntilDue(now, 0, 1, 300000);
+    uint32_t best = a < b ? a : b;
+    ASSERT_TRUE(a == 20000);
+    ASSERT_TRUE(b == 200000);
+    ASSERT_TRUE(best == 20000);
+    TEST_PASS();
+}
+
 /* ─── Test Runner ────────────────────────────────────────────────────────── */
 
 void run_sensor_tests(void)
@@ -355,4 +449,18 @@ void run_sensor_tests(void)
     /* Edge cases */
     RUN_TEST(test_sensorPack_empty);
     RUN_TEST(test_sensorPack_tiny_buffer);
+
+    /* Low-power scheduling */
+    RUN_TEST(test_intervalMs_normal);
+    RUN_TEST(test_intervalMs_null_defaults_5s);
+    RUN_TEST(test_intervalMs_zero_clamps_1s);
+    RUN_TEST(test_intervalMs_max_no_overflow);
+    RUN_TEST(test_msUntilDue_never_attempted);
+    RUN_TEST(test_msUntilDue_just_attempted);
+    RUN_TEST(test_msUntilDue_partway);
+    RUN_TEST(test_msUntilDue_exactly_due);
+    RUN_TEST(test_msUntilDue_overdue);
+    RUN_TEST(test_msUntilDue_millis_wraparound);
+    RUN_TEST(test_msUntilDue_wraparound_overdue);
+    RUN_TEST(test_msUntilDue_min_across_rates);
 }

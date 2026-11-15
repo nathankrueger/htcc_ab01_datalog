@@ -18,7 +18,7 @@ CYCLE_PERIOD_MS  = 5000        # Main loop cycle time (ms)
 
 # ─── Radio Defaults ─────────────────────────────────────────────────────
 LORAWAN_REGION   = 9                # 9=US915 (see Makefile for full list)
-TX_OUTPUT_POWER  = 14               # dBm (-17 to 22)
+TX_OUTPUT_POWER  = 22               # dBm (-17 to 22)
 RX_DUTY_PERCENT_DEFAULT = 90        # 0-100, % of cycle spent listening
 SPREADING_FACTOR_DEFAULT = 7        # LoRa SF (7-12, higher = longer range)
 BANDWIDTH_DEFAULT = 0               # LoRa BW (0=125kHz, 1=250kHz, 2=500kHz)
@@ -28,14 +28,22 @@ BROADCAST_ACK_JITTER_DEFAULT = 1000 # ACK jitter (ms, 0=disable)
 
 # ─── Sensors ────────────────────────────────────────────────────────────
 # Space-separated list of sensors to enable: bme280 batt gps
-SENSORS          = bme280
-# SENSORS          = bme280 batt
+# SENSORS          = bme280
+SENSORS          = bme280 batt
 # SENSORS          = bme280 batt gps   # GPS requires DEBUG=0, CMD_DEBUG=0
 
 # Per-sensor sample intervals (seconds, 1-32767)
-BME280_RATE_SEC_DEFAULT = 30
-BATT_RATE_SEC_DEFAULT   = 60
+BME280_RATE_SEC_DEFAULT = 120
+BATT_RATE_SEC_DEFAULT   = 120
 GPS_RATE_SEC_DEFAULT    = 60
+
+# ─── Low-Power TX-Only Mode ────────────────────────────────────────────
+# 1 = battery datalogger: never listens for commands; deep-sleeps between
+#     sends until the soonest sensor rate is due.  Node can't be commanded —
+#     reflash to change anything.  Incompatible with gps.
+#     Flash with `make update` so rates/txpwr land in EEPROM.
+LOW_POWER_TX_ONLY = 0
+LP_JITTER_MS      = 2000        # random 0..N ms added per sleep (anti-collision)
 
 # ─── One-Time Setup (uncomment, upload once, then re-comment) ──────────
 # WRITE_NODE_ID    = ab01        # Writes node ID to EEPROM

@@ -17,7 +17,9 @@
 
 static struct {
     SensorDriver  drv;
-    unsigned long last_tx_time;
+    unsigned long last_tx_time;      /* last successful read (0 = never)    */
+    uint32_t      last_attempt_time; /* last poll attempt, success or fail  */
+    bool          attempted;         /* last_attempt_time is valid          */
     bool          alive;
 } slots[SENSOR_MAX_DRIVERS];
 
@@ -33,6 +35,8 @@ void sensorRegister(const SensorDriver *drv)
     }
     slots[slotCount].drv         = *drv;
     slots[slotCount].last_tx_time = 0;
+    slots[slotCount].last_attempt_time = 0;
+    slots[slotCount].attempted    = false;
     slots[slotCount].alive        = false;
     slotCount++;
 }
@@ -52,14 +56,17 @@ int sensorPoll(unsigned long now, Reading *out, int maxReadings)
 
     for (int i = 0; i < slotCount && total < maxReadings; i++) {
         /* Determine interval from runtime global (via pointer) */
-        uint16_t interval = slots[i].drv.interval_sec
-                          ? *slots[i].drv.interval_sec : 5;
-        if (interval == 0) interval = 1;
-        unsigned long intervalMs = (unsigned long)interval * 1000UL;
+        unsigned long intervalMs = sensorIntervalMs(slots[i].drv.interval_sec);
 
         bool due = (slots[i].last_tx_time == 0) ||
                    (now - slots[i].last_tx_time >= intervalMs);
         if (!due) continue;
+
+        /* Record the attempt before anything can fail — the low-power
+         * scheduler sleeps relative to this, so a dead sensor retries
+         * once per interval rather than keeping the node awake. */
+        slots[i].last_attempt_time = (uint32_t)now;
+        slots[i].attempted         = true;
 
         /* Check alive, attempt reinit if not */
         if (!slots[i].alive || !slots[i].drv.is_alive()) {
@@ -87,6 +94,21 @@ int sensorPoll(unsigned long now, Reading *out, int maxReadings)
 
 void sensorResetTimers(void)
 {
-    for (int i = 0; i < slotCount; i++)
+    for (int i = 0; i < slotCount; i++) {
         slots[i].last_tx_time = 0;
+        slots[i].attempted    = false;
+    }
+}
+
+uint32_t sensorMsUntilNextDue(uint32_t now)
+{
+    uint32_t best = SENSOR_NONE_DUE;
+
+    for (int i = 0; i < slotCount; i++) {
+        uint32_t ms = sensorMsUntilDue(now, slots[i].last_attempt_time,
+                                       slots[i].attempted,
+                                       sensorIntervalMs(slots[i].drv.interval_sec));
+        if (ms < best) best = ms;
+    }
+    return best;
 }

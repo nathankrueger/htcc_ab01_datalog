@@ -61,6 +61,23 @@ static int bme280_init(void)
         if (bmeOk) bmeAddr = 0x77;
     }
     if (!bmeOk) DBGLN("ERROR: BME280 not found on 0x76 or 0x77");
+
+#if LOW_POWER_TX_ONLY
+    /* Adafruit's begin() leaves the chip in NORMAL mode with x16
+     * oversampling and 0.5 ms standby — it measures almost continuously
+     * (~0.5-1 mA), which would dwarf the MCU's µA deep-sleep current.
+     * Forced mode + x1 oversampling is the datasheet's "weather
+     * monitoring" profile: one ~10 ms conversion per read, then the chip
+     * sleeps at ~0.1 µA. */
+    if (bmeOk) {
+        bme.setSampling(Adafruit_BME280::MODE_FORCED,
+                        Adafruit_BME280::SAMPLING_X1,   /* temperature */
+                        Adafruit_BME280::SAMPLING_X1,   /* pressure    */
+                        Adafruit_BME280::SAMPLING_X1,   /* humidity    */
+                        Adafruit_BME280::FILTER_OFF);
+    }
+#endif
+
     return bmeOk ? 1 : 0;
 }
 
@@ -80,6 +97,14 @@ static int bme280_is_alive(void)
 static int bme280_read(Reading *out, int max)
 {
     if (!bmeOk || max < 3) return 0;
+
+#if LOW_POWER_TX_ONLY
+    /* Forced mode: trigger one conversion and block until it completes */
+    if (!bme.takeForcedMeasurement()) {
+        DBGLN("ERROR: BME280 forced measurement timed out");
+        return 0;
+    }
+#endif
 
     float tempF    = c_to_f(bme.readTemperature());   /* °C → °F */
     float pressure = bme.readPressure() / 100.0f;     /* Pa  → hPa */

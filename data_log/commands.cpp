@@ -264,8 +264,9 @@ static void handleSleep(const char *cmd, char args[][CMD_MAX_ARG_LEN], int arg_c
         seconds = (uint32_t)val;
     }
 
-    TimerSetValue(&wakeUpTimer, seconds * 1000);
-    TimerStart(&wakeUpTimer);
+    /* loop() arms the wake timer when it actually enters sleep, so the
+     * remainder of the current cycle doesn't eat into the sleep time. */
+    deepSleepMs = seconds * 1000UL;
     deepSleepRequested = true;
 
     DBG("SLEEP: %lu seconds\n", (unsigned long)seconds);

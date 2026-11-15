@@ -68,6 +68,31 @@
 #define LED_BRIGHTNESS           128          /* 0-255, default brightness */
 #endif
 
+/*
+ * LOW_POWER_TX_ONLY: battery datalogger mode.
+ *
+ * The node never listens for commands.  Each wake it polls sensors, sends
+ * whatever is due, then deep-sleeps (~µA) until the soonest sensor is due
+ * again — each sensor keeps its own *_rate_sec.  CYCLE_PERIOD_MS and
+ * rxduty are ignored.  The node cannot be commanded; reflash to change it.
+ *
+ * LP_JITTER_MS: random 0..N ms added to each sleep so two nodes on the
+ * same rate that happen to boot together don't collide on every TX
+ * (RTC drift between boards is too small to separate them on its own).
+ * Effective period ≈ rate + LP_JITTER_MS/2 on average.
+ */
+#ifndef LOW_POWER_TX_ONLY
+#define LOW_POWER_TX_ONLY        0
+#endif
+
+#ifndef LP_JITTER_MS
+#define LP_JITTER_MS             2000
+#endif
+
+#if LOW_POWER_TX_ONLY && defined(SENSOR_GPS)
+#error "LOW_POWER_TX_ONLY is incompatible with the GPS sensor (needs continuous UART feeding)"
+#endif
+
 /* CRC-32, Reading, buildSensorPacket, CommandPacket, parseCommand,
  * buildAckPacket are all in packets.h */
 
@@ -95,6 +120,7 @@ unsigned long blinkOffTime = 0;
 /* Deep sleep state */
 TimerEvent_t wakeUpTimer;
 volatile bool deepSleepRequested = false;
+uint32_t      deepSleepMs = 0;   /* duration for a "sleep" command request */
 static volatile bool inDeepSleep = false;
 
 static void onWakeUp(void) { inDeepSleep = false; }
@@ -303,6 +329,78 @@ static void handleRxPacket(void)
     }
 }
 
+/* ─── Deep Sleep ─────────────────────────────────────────────────────────── */
+
+/*
+ * Shut down peripherals and deep-sleep the MCU for `ms` milliseconds,
+ * then restore peripherals and return.  Wakes only on the RTC timer.
+ *
+ * millis() on asr650x is RtcGetTimerValue(), so it keeps counting through
+ * deep sleep — sensor interval timers stay correct across sleeps.
+ *
+ * GOTCHA: Vext is cut during sleep.  A sensor powered from Vext (rather
+ * than 3V3) loses its register config, yet still ACKs on I2C so
+ * is_alive() passes and it is never re-initialised.  Power sensors from
+ * 3V3, or add a reinit-after-wake step before relying on Vext.
+ */
+static void enterDeepSleep(uint32_t ms)
+{
+    if (ms == 0) return;
+
+    /* Shut down everything for minimum current */
+    wdtDisable();              /* WDT would reset us ~4s into sleep */
+    Radio.Sleep();
+    ledOff();
+    DBG("Entering deep sleep for %lu ms...\n", (unsigned long)ms);
+    SERIAL_END();
+    Wire.end();                /* disable I2C peripheral */
+    digitalWrite(Vext, HIGH);  /* power off Vext rail (active-low) */
+
+    /* Flag before arming so a short timer can't fire before we wait on it */
+    inDeepSleep = true;
+    TimerSetValue(&wakeUpTimer, ms);
+    TimerStart(&wakeUpTimer);
+
+    while (inDeepSleep) {
+        lowPowerHandler();     /* CPU deep sleep — wakes on RTC timer */
+    }
+
+    /* Restore peripherals after wakeup */
+    digitalWrite(Vext, LOW);   /* power on Vext rail */
+    delay(1);                  /* let Vext rail stabilise */
+    ledOff();                  /* NeoPixel may power up lit — clear it */
+    Wire.begin();              /* restart I2C bus */
+    SERIAL_BEGIN();
+#ifdef SENSOR_GPS
+    Serial.begin(9600);        /* re-init GPS UART after deep sleep */
+#endif
+    wdtEnable();
+    Radio.SetChannel(n2gFreqHz);
+    DBG("Woke up from deep sleep\n");
+}
+
+#if LOW_POWER_TX_ONLY
+/*
+ * Sleep until the soonest sensor is due (plus jitter).  Returns without
+ * sleeping if something is already due so loop() polls it immediately.
+ */
+static void lowPowerSleepUntilNextDue(void)
+{
+    uint32_t waitMs = sensorMsUntilNextDue(millis());
+
+    if (waitMs == SENSOR_NONE_DUE) {
+        waitMs = 60000UL;  /* no sensors registered — idle, don't spin */
+    }
+    if (waitMs == 0) return;
+
+    /* Jitter only full sleeps — not a short top-up after an early wake */
+    if (waitMs > 1000 && LP_JITTER_MS > 0)
+        waitMs += (uint32_t)random(0, LP_JITTER_MS + 1);
+
+    enterDeepSleep(waitMs);
+}
+#endif
+
 /* ─── setup / loop ───────────────────────────────────────────────────────── */
 
 void setup(void)
@@ -390,35 +488,10 @@ void setup(void)
 
 void loop(void)
 {
-    /* ── Deep sleep: shut down peripherals, enter lowest-power mode ── */
+    /* ── Deep sleep requested by "sleep" command ── */
     if (deepSleepRequested) {
         deepSleepRequested = false;
-        inDeepSleep = true;
-
-        /* Shut down everything for minimum current (~3.5µA target) */
-        wdtDisable();
-        Radio.Sleep();
-        ledOff();
-        DBG("Entering deep sleep...\n");
-        SERIAL_END();
-        Wire.end();             /* disable I2C peripheral */
-        digitalWrite(Vext, HIGH); /* power off external sensors (active-low) */
-
-        while (inDeepSleep) {
-            lowPowerHandler();  /* CPU deep sleep — wakes on RTC timer */
-        }
-
-        /* Restore peripherals after wakeup */
-        digitalWrite(Vext, LOW);  /* power on external sensors */
-        delay(1);                 /* let Vext rail stabilise */
-        Wire.begin();             /* restart I2C bus */
-        SERIAL_BEGIN();
-#ifdef SENSOR_GPS
-        Serial.begin(9600);  /* re-init GPS UART after deep sleep */
-#endif
-        wdtEnable();
-        Radio.SetChannel(n2gFreqHz);
-        DBG("Woke up from deep sleep\n");
+        enterDeepSleep(deepSleepMs);
         return;  /* start fresh cycle — sensors reinit via is_alive() */
     }
 
@@ -473,6 +546,12 @@ void loop(void)
                 delay(100);   /* brief gap between split packets */
         }
     }
+
+#if LOW_POWER_TX_ONLY
+    /* ── TX-only: no RX window, no fixed cycle — sleep until next due ── */
+    lowPowerSleepUntilNextDue();
+    return;
+#endif
 
     /* ── Tick loop: RX + housekeeping until cycle ends ── */
     unsigned long rxWindowMs = getRxWindowMs();

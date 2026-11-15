@@ -53,7 +53,8 @@ NUMERIC_DEFINES = LED_BRIGHTNESS DEBUG CMD_DEBUG UPDATE_CFG NODE_VERSION \
     SPREADING_FACTOR_DEFAULT BANDWIDTH_DEFAULT \
     N2G_FREQUENCY_DEFAULT G2N_FREQUENCY_DEFAULT \
     CYCLE_PERIOD_MS BROADCAST_ACK_JITTER_DEFAULT \
-    BME280_RATE_SEC_DEFAULT BATT_RATE_SEC_DEFAULT GPS_RATE_SEC_DEFAULT
+    BME280_RATE_SEC_DEFAULT BATT_RATE_SEC_DEFAULT GPS_RATE_SEC_DEFAULT \
+    LOW_POWER_TX_ONLY LP_JITTER_MS
 
 # Build -D flags. $(strip) handles trailing whitespace from inline comments.
 # $(if) skips any that are unset — the C headers' #ifndef defaults take over.
@@ -67,6 +68,10 @@ SENSOR_DEFS = $(foreach s,$(SENSORS),-DSENSOR_$(shell echo $(s) | tr a-z A-Z)=1)
 ifneq ($(filter gps,$(SENSORS)),)
   ifneq ($(filter 1,$(DEBUG) $(CMD_DEBUG)),)
     $(error GPS sensor uses Serial for UART — DEBUG and CMD_DEBUG must be 0 when gps is in SENSORS)
+  endif
+  # GPS needs continuous NMEA feeding — can't deep-sleep between samples
+  ifneq ($(filter 1,$(LOW_POWER_TX_ONLY)),)
+    $(error LOW_POWER_TX_ONLY=1 is incompatible with the gps sensor)
   endif
 endif
 

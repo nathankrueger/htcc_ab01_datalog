@@ -59,6 +59,44 @@ int sensorPoll(unsigned long now, Reading *out, int maxReadings);
  */
 void sensorResetTimers(void);
 
+/*
+ * Milliseconds until the next registered sensor is due, measured from each
+ * sensor's last *attempt* (successful or not), so a failed sensor waits one
+ * full interval before retrying instead of being "due" forever.
+ *
+ * Returns 0 if any sensor is due now, SENSOR_NONE_DUE if no sensors are
+ * registered.  Used by LOW_POWER_TX_ONLY mode to size its deep sleep.
+ */
+uint32_t sensorMsUntilNextDue(uint32_t now);
+
+#define SENSOR_NONE_DUE 0xFFFFFFFFUL
+
+/* ─── Scheduling Helpers (static inline — testable natively) ───────────── */
+
+/*
+ * Effective sample interval in ms for a driver's interval_sec pointer.
+ * NULL → 5 s default, 0 → 1 s (never spin).
+ */
+static inline uint32_t sensorIntervalMs(const uint16_t *intervalSec)
+{
+    uint16_t interval = intervalSec ? *intervalSec : 5;
+    if (interval == 0) interval = 1;
+    return (uint32_t)interval * 1000UL;
+}
+
+/*
+ * Milliseconds until one sensor is due.  0 = due now.
+ * Uses uint32_t arithmetic so millis() wraparound (~49.7 days) is handled
+ * identically on ARM and on 64-bit native test hosts.
+ */
+static inline uint32_t sensorMsUntilDue(uint32_t now, uint32_t lastAttempt,
+                                        int attempted, uint32_t intervalMs)
+{
+    if (!attempted) return 0;
+    uint32_t elapsed = now - lastAttempt;
+    return (elapsed >= intervalMs) ? 0 : intervalMs - elapsed;
+}
+
 /* ─── Packet Packing Helper ────────────────────────────────────────────── */
 
 /*

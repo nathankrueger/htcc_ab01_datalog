@@ -102,6 +102,9 @@ Three packet types: **sensor** (`"r"` array of readings), **command** (`"t":"cmd
 - **ASR650x TX-FIFO drift:** First 4 bytes of LoRa payload are silently dropped after initial TX. Workaround: 4 leading space bytes prepended (gateway's `json.loads` ignores whitespace).
 - **CubeCell `snprintf %g`:** Doesn't strip trailing zeros. Custom `fmtVal()` in packets.h handles this so CRC stays stable between node and gateway.
 - **AB01 single UART:** Only one hardware UART (`Serial` on P3_0/P3_1). Programming, debug serial, and GPS all share these pins. Disconnect GPS TX from P3_0 before flashing. When GPS sensor is enabled in data_log, `DEBUG` and `CMD_DEBUG` must be 0.
+- **Vext power-cycling in deep sleep (unresolved gotcha):** `enterDeepSleep()` cuts the `Vext` rail. A sensor powered from Vext (instead of 3V3) loses its register config during sleep but still ACKs on I2C, so `is_alive()` passes and the driver never re-inits — e.g. BME280 reads come back NaN. Current boards power sensors from 3V3, so this is latent. If a sensor is ever moved to Vext, add a force-reinit-after-wake step.
+- **BME280 default mode burns ~0.5-1 mA:** Adafruit's `begin()` leaves the chip in NORMAL mode, x16 oversampling, 0.5 ms standby (near-continuous conversion). `LOW_POWER_TX_ONLY` switches it to forced mode + x1 oversampling (one conversion per read, ~0.1 µA idle).
+- **`millis()` survives deep sleep:** On asr650x, `millis()` is literally `RtcGetTimerValue()`, so sensor interval timers stay valid across `lowPowerHandler()` sleeps.
 - **Sensor class IDs** (the `"s"` field) are assigned via a manual append-only registry in the companion `data_log` project's `sensors/__init__.py`. IDs are permanent — never reassign or reuse. Current: 0=BME280, 1=MMA8452, 2=ADS1115, 3=Battery, 4=NEO6MGPS.
 
 ## EEPROM Layout
@@ -143,6 +146,16 @@ All configurable via Makefile variables (which become `-D` compiler flags) or `#
 - `LED_BRIGHTNESS` (0-255, default 64) — NeoPixel brightness
 - `DEBUG` (0 or 1, default 1) — enables `Serial.printf` debug output via `DBG()`/`DBGLN()`/`DBGP()` macros. **Must be 0 when GPS sensor is enabled** (Makefile enforces this — the AB01 has only one UART, shared between debug output and GPS)
 - `RX_DUTY_PERCENT_DEFAULT` (0-100, default 90) — fraction of cycle spent listening for commands (datalog only)
+- `LOW_POWER_TX_ONLY` (0 or 1, default 0) — battery datalogger mode; see below. Incompatible with `gps` (Makefile enforces)
+- `LP_JITTER_MS` (default 2000) — random 0..N ms added to each low-power sleep so co-booted nodes don't collide every TX
+
+## Low-Power TX-Only Mode
+
+`LOW_POWER_TX_ONLY=1` turns the node into a send-only battery datalogger. Each wake: poll sensors → TX whatever is due → `sensorMsUntilNextDue()` → deep sleep (radio asleep, WDT off, Vext off) until the soonest sensor is due, plus `LP_JITTER_MS` jitter. Each sensor keeps its own `*_rate_sec`; `CYCLE_PERIOD_MS` and `rxduty` are ignored. The node never opens an RX window, so it **cannot receive commands** — reflash to change anything.
+
+Scheduling is based on each sensor's last *attempt* (not last success), so a failed sensor retries once per interval instead of keeping the node awake.
+
+Rates and txpwr live in EEPROM, so flash with `make update` (writes compile-time defaults to EEPROM, then reflashes) — plain `make upload` keeps whatever EEPROM already has.
 
 ## Parameter Registry
 
